@@ -1,6 +1,7 @@
 import glob
 import json
 import logging
+import re
 import unicodedata
 import datetime as dt
 from pathlib import Path
@@ -309,8 +310,15 @@ def tratar_dados_aprovadas(tabela_carteira):
 #  HISTORICO
 # =============================================================
 
+# Caracteres invalidos em nomes de arquivo no Windows: \ / : * ? " < > |
+_CARACTERES_INVALIDOS_ARQUIVO = re.compile(r'[\\/:*?"<>|]')
+
+def _sanitizar_nome_arquivo(texto):
+    texto = _CARACTERES_INVALIDOS_ARQUIVO.sub("_", str(texto))
+    return texto.replace(" ", "_")
+
 def _path_historico(ger, fonte):
-    nome = ger.replace("/", "-").replace(" ", "_")
+    nome = _sanitizar_nome_arquivo(ger.replace("/", "-"))
     return CONFIG["pasta_saida"] / f"historico_{fonte}_{nome}.json"
 
 def carregar_historico(ger, fonte):
@@ -476,7 +484,9 @@ def _lider_data(ws, df, hist, cs=5, r0=15):
     datas = list(hist.keys())
     ce    = cs + len(datas) + 2
     _titulo(ws, r0, cs, ce, "60+ Todas as Abas - Quantidade - Lider x Por Data")
-    _mesclar_hdr(ws, r0+1, ce-1, ce,
+    # ce-2 e a coluna da data de hoje (ultimo item de `datas`); ce-1/ce sao
+    # as colunas de saidas/entrada e nao devem receber o rotulo "Qtde OS".
+    _mesclar_hdr(ws, r0+1, ce-2, ce-2,
                  dt.datetime.now().strftime("%d/%m/%Y") + " (Qtde OS)",
                  bg=C["mid_blue"])
     for c, h in enumerate(
@@ -782,16 +792,19 @@ def main():
     # Carteiras lidas uma unica vez e passadas como parametro
     tabela_carteira = _carregar_carteiras()
 
+    # Alem de KeyError/ValueError, colunas vazias/mal formatadas na planilha
+    # (ex: "Gerenciadora" toda em branco) fazem o Excel inferir tipo numerico
+    # e o acesso via .str lanca AttributeError/TypeError - tambem tratados aqui.
     try:
         df_os = tratar_dados_os(arquivo_os, tabela_carteira)
-    except (KeyError, ValueError) as e:
+    except (KeyError, ValueError, AttributeError, TypeError) as e:
         print(f"\nERRO ao tratar OS: {e}")
         input("\nPressione Enter para sair...")
         return
 
     try:
         df_os_todos_raw = tratar_dados_os_sem_filtro(arquivo_os, tabela_carteira)
-    except (KeyError, ValueError) as e:
+    except (KeyError, ValueError, AttributeError, TypeError) as e:
         log.warning(f"Nao foi possivel carregar base completa de OS: {e}")
         df_os_todos_raw = df_os.copy()
 
@@ -800,7 +813,7 @@ def main():
         df_aprov, base_aprov_por_ger = tratar_dados_aprovadas(tabela_carteira)
         if not df_aprov.empty:
             print(f"APROVADAS: {CONFIG['aprovadas_file'].name}")
-    except (KeyError, ValueError) as e:
+    except (KeyError, ValueError, AttributeError, TypeError) as e:
         print(f"\nERRO ao tratar APROVADAS: {e}")
         df_aprov          = pd.DataFrame()
         base_aprov_por_ger = {}
@@ -861,7 +874,7 @@ def main():
         if not df_aprov_ger.empty:
             salvar_historico_aprov(df_aprov_ger, ger, hist_aprov)
 
-        nome = f"OS_{ger}_{ts}.xlsx".replace("/", "-").replace(" ", "_")
+        nome = _sanitizar_nome_arquivo(f"OS_{ger}_{ts}.xlsx".replace("/", "-"))
         path = CONFIG["pasta_saida"] / nome
         wb   = Workbook()
         wb.remove(wb.active)
